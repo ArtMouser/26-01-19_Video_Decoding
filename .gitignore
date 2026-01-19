@@ -1,0 +1,9 @@
+# Dependencies
+node_modules/
+
+# Output files
+*.txt
+!README.md
+
+# Video files
+Videos/*
