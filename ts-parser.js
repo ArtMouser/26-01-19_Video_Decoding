@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { parseSPS, decodePicTiming, getTimecodeFromPicTiming, getFPSFromSPS } from './pic-timing-decoder.js';
 
 export class TSParser {
   constructor(filePath) {
@@ -9,6 +10,7 @@ export class TSParser {
     this.pesBuffer = Buffer.alloc(0);
     this.currentPTS = null;
     this.currentDTS = null;
+    this.spsParams = null; // Store parsed SPS for pic_timing decoding
   }
 
   open() {
@@ -182,6 +184,15 @@ export class TSParser {
           const nalData = pesData.subarray(nalStart, nalEnd);
           const nalType = nalData[0] & 0x1F;
           
+          // Parse SPS (type 7) to extract parameters needed for pic_timing
+          if (nalType === 7 && !this.spsParams) {
+            try {
+              this.spsParams = parseSPS(nalData);
+            } catch (e) {
+              console.error('Failed to parse SPS:', e.message);
+            }
+          }
+          
           nalUnits.push({ type: nalType, data: nalData });
           offset = nalEnd;
         } else if (pesData[offset + 2] === 0x00 && pesData[offset + 3] === 0x01) {
@@ -221,16 +232,38 @@ export class TSParser {
 
       if (offset + payloadSize > seiData.length) break;
 
+      // pic_timing (type 1) - contains embedded timecode
+      if (payloadType === 1 && this.spsParams) {
+        try {
+          const payload = seiData.subarray(offset, offset + payloadSize);
+          const picTiming = decodePicTiming(payload, this.spsParams);
+          const timecode = getTimecodeFromPicTiming(picTiming);
+          if (timecode) {
+            return { type: 'pic_timing', timecode, picTiming };
+          }
+        } catch (e) {
+          console.error('Failed to decode pic_timing:', e.message);
+        }
+      }
+
+      // User data unregistered (type 5) or time code (type 136) - legacy support
       if ((payloadType === 5 || payloadType === 136) && payloadSize >= 20) {
         const payload = seiData.subarray(offset, offset + payloadSize);
         if (payloadSize >= 20) {
-          return payload.subarray(16, 20);
+          return { type: 'legacy', data: payload.subarray(16, 20) };
         }
       }
 
       offset += payloadSize;
     }
 
+    return null;
+  }
+  
+  getFPS() {
+    if (this.spsParams) {
+      return getFPSFromSPS(this.spsParams);
+    }
     return null;
   }
 }

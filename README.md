@@ -5,9 +5,10 @@ Extracts frame data and timecode from MP4/H.264 and MPEG-TS video files.
 ## Features
 
 - **Direct parsing** - No ffmpeg dependency, parses MP4 and TS containers directly
+- **Embedded timecode extraction** - Decodes H.264 pic_timing SEI messages to extract embedded timecode
 - **Accurate timestamps** - Extracts PTS/DTS from container metadata
 - **Detailed frame analysis** - Shows NAL units, SEI messages, and parsed values
-- **Timecode calculation** - Converts timestamps to standard timecode format (HH:MM:SS:FF)
+- **Timecode calculation** - Uses embedded timecode when available, falls back to PTS/DTS calculation
 - **Video metadata** - Displays FPS, duration, total frames
 
 ## Usage
@@ -54,7 +55,10 @@ The output file contains:
   - **SPS**: Profile (High, Main, etc.) and Level (4.2, 5.1, etc.)
   - **PPS**: Picture Parameter Set info
   - **AUD**: Primary picture type (I, P, B frames)
-  - **SEI**: Buffering period and picture timing data
+  - **SEI**: 
+    - Buffering period (HRD parameters)
+    - Picture timing (embedded timecode with hours, minutes, seconds, frames)
+    - CPB/DPB delays and pic_struct
 - Hex data for smaller NAL units
 
 ### Example Output
@@ -121,15 +125,27 @@ NAL Units: 5
 - Decodes SPS, PPS, SEI, AUD, and slice headers
 - Extracts and parses SEI payloads
 
+### Timecode Extraction
+- Parses SPS (Sequence Parameter Set) to extract VUI and HRD parameters
+- Decodes pic_timing SEI messages (Type 1) with bit-level precision
+- Extracts embedded timecode from clock_timestamp structure:
+  - `hours_value` (5 bits)
+  - `minutes_value` (6 bits)
+  - `seconds_value` (6 bits)
+  - `n_frames` (8 bits) - frame count within second
+- Supports both full timestamp and conditional timestamp modes
+- Falls back to PTS/DTS-based calculation when embedded timecode is not present
+
 ## Project Structure
 
 ```
 .
-├── index.js          - Main script
-├── mp4-parser.js     - MP4 container parser
-├── ts-parser.js      - MPEG-TS stream parser
-├── package.json      - Node.js configuration
-├── README.md         - Documentation
-└── Videos/           - Video files
+├── index.js              - Main script
+├── mp4-parser.js         - MP4 container parser
+├── ts-parser.js          - MPEG-TS stream parser
+├── pic-timing-decoder.js - H.264 pic_timing SEI decoder
+├── package.json          - Node.js configuration
+├── README.md             - Documentation
+└── Videos/               - Video files
 ```
 

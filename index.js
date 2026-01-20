@@ -92,31 +92,42 @@ function parsePPS(data) {
   }
 }
 
-function parsePicTiming(data) {
+function parsePicTiming(data, picTimingDecoded = null) {
   try {
-    if (data.length < 4) return null;
-    
-    // Common pic_timing structure (simplified)
-    let info = [];
-    
-    // Check for common patterns
-    if (data.length >= 12) {
-      // Try to extract timing values (this is simplified)
-      const byte0 = data[0];
-      const byte1 = data[1];
+    if (picTimingDecoded) {
+      // If we have a decoded pic_timing from the pic-timing-decoder, use it
+      const result = {};
       
-      info.push(`Picture timing information`);
+      if (picTimingDecoded.cpb_removal_delay !== undefined) {
+        result.cpb_removal_delay = picTimingDecoded.cpb_removal_delay;
+      }
+      if (picTimingDecoded.dpb_output_delay !== undefined) {
+        result.dpb_output_delay = picTimingDecoded.dpb_output_delay;
+      }
+      if (picTimingDecoded.pic_struct !== undefined) {
+        result.pic_struct = picTimingDecoded.pic_struct;
+      }
       
-      // Display offset if present (common in first few bytes)
-      if (data.length >= 8) {
-        const possibleOffset = (data[6] << 8) | data[7];
-        if (possibleOffset < 10000) {
-          info.push(`Possible display offset: ${possibleOffset}`);
+      // Show clock timestamp data if available
+      if (picTimingDecoded.clock_timestamps && picTimingDecoded.clock_timestamps.length > 0) {
+        const ct = picTimingDecoded.clock_timestamps[0];
+        if (ct) {
+          result.hours = ct.hours_value ?? 0;
+          result.minutes = ct.minutes_value ?? 0;
+          result.seconds = ct.seconds_value ?? 0;
+          result.n_frames = ct.n_frames ?? 0;
+          result.full_timestamp_flag = ct.full_timestamp_flag;
+          result.counting_type = ct.counting_type;
         }
       }
+      
+      return Object.keys(result).length > 0 ? result : null;
     }
     
-    return { parsed: info.length > 0 ? info.join(', ') : 'Picture timing data' };
+    if (data.length < 4) return null;
+    
+    // Fallback to simple parsing
+    return { parsed: 'Picture timing data' };
   } catch (e) {
     return null;
   }
@@ -218,22 +229,32 @@ if (isTS) {
       continue;
     }
 
-    let timecodeHex = null;
+    // Try to extract embedded timecode from SEI pic_timing
+    let embeddedTimecode = null;
+    let timecodeData = null;
     for (const nal of nalUnits) {
       if (nal.type === 6) {
-        timecodeHex = parser.parseSEITimecode(nal.data);
-        if (timecodeHex) break;
+        timecodeData = parser.parseSEITimecode(nal.data);
+        if (timecodeData && timecodeData.type === 'pic_timing') {
+          embeddedTimecode = timecodeData.timecode;
+          break;
+        }
       }
     }
 
-    // Calculate timecode from actual frame number
-    const framesPerHour = Math.round(fps) * 3600;
-    const framesPerMinute = Math.round(fps) * 60;
-    const hours = Math.floor(actualFrameNumber / framesPerHour);
-    const minutes = Math.floor((actualFrameNumber % framesPerHour) / framesPerMinute);
-    const seconds = Math.floor((actualFrameNumber % framesPerMinute) / Math.round(fps));
-    const frames = actualFrameNumber % Math.round(fps);
-    const timecode = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}:${String(frames).padStart(2, '0')}`;
+    // Use embedded timecode if available, otherwise calculate from PTS/DTS
+    let timecode;
+    if (embeddedTimecode) {
+      timecode = embeddedTimecode;
+    } else {
+      const framesPerHour = Math.round(fps) * 3600;
+      const framesPerMinute = Math.round(fps) * 60;
+      const hours = Math.floor(actualFrameNumber / framesPerHour);
+      const minutes = Math.floor((actualFrameNumber % framesPerHour) / framesPerMinute);
+      const seconds = Math.floor((actualFrameNumber % framesPerMinute) / Math.round(fps));
+      const frames = actualFrameNumber % Math.round(fps);
+      timecode = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}:${String(frames).padStart(2, '0')}`;
+    }
 
     output.write(`Frame ${actualFrameNumber} (Segment frame ${frameIndex})\n`);
     output.write(`${'-'.repeat(80)}\n`);
@@ -280,7 +301,11 @@ if (isTS) {
             let seiParsed = null;
             switch (payload.type) {
               case 0: seiParsed = parseBufferingPeriod(payload.data); break;
-              case 1: seiParsed = parsePicTiming(payload.data); break;
+              case 1: 
+                // For pic_timing, use decoded data if available
+                const picTimingDecoded = (timecodeData && timecodeData.type === 'pic_timing') ? timecodeData.picTiming : null;
+                seiParsed = parsePicTiming(payload.data, picTimingDecoded);
+                break;
             }
             
             if (seiParsed) {
@@ -313,12 +338,17 @@ if (isTS) {
     const timing = sample.timing;
 
     const nalUnits = parser.extractNALUnits(sampleData);
-    let timecodeHex = null;
     
+    // Try to extract embedded timecode from SEI pic_timing
+    let embeddedTimecode = null;
+    let timecodeData = null;
     for (const nal of nalUnits) {
       if (nal.type === 6) {
-        timecodeHex = parser.parseSEITimecode(nal.data);
-        if (timecodeHex) break;
+        timecodeData = parser.parseSEITimecode(nal.data);
+        if (timecodeData && timecodeData.type === 'pic_timing') {
+          embeddedTimecode = timecodeData.timecode;
+          break;
+        }
       }
     }
 
@@ -331,13 +361,19 @@ if (isTS) {
       actualFrameNumber = Math.round(timestampSeconds * fps);
     }
 
-    const framesPerHour = Math.round(fps) * 3600;
-    const framesPerMinute = Math.round(fps) * 60;
-    const hours = Math.floor(actualFrameNumber / framesPerHour);
-    const minutes = Math.floor((actualFrameNumber % framesPerHour) / framesPerMinute);
-    const seconds = Math.floor((actualFrameNumber % framesPerMinute) / Math.round(fps));
-    const frames = actualFrameNumber % Math.round(fps);
-    const timecode = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}:${String(frames).padStart(2, '0')}`;
+    // Use embedded timecode if available, otherwise calculate from PTS/DTS
+    let timecode;
+    if (embeddedTimecode) {
+      timecode = embeddedTimecode;
+    } else {
+      const framesPerHour = Math.round(fps) * 3600;
+      const framesPerMinute = Math.round(fps) * 60;
+      const hours = Math.floor(actualFrameNumber / framesPerHour);
+      const minutes = Math.floor((actualFrameNumber % framesPerHour) / framesPerMinute);
+      const seconds = Math.floor((actualFrameNumber % framesPerMinute) / Math.round(fps));
+      const frames = actualFrameNumber % Math.round(fps);
+      timecode = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}:${String(frames).padStart(2, '0')}`;
+    }
 
     output.write(`Frame ${frame}\n`);
     output.write(`${'-'.repeat(80)}\n`);
@@ -389,7 +425,11 @@ if (isTS) {
             let seiParsed = null;
             switch (payload.type) {
               case 0: seiParsed = parseBufferingPeriod(payload.data); break;
-              case 1: seiParsed = parsePicTiming(payload.data); break;
+              case 1: 
+                // For pic_timing, use decoded data if available
+                const picTimingDecoded = (timecodeData && timecodeData.type === 'pic_timing') ? timecodeData.picTiming : null;
+                seiParsed = parsePicTiming(payload.data, picTimingDecoded);
+                break;
             }
             
             if (seiParsed) {
